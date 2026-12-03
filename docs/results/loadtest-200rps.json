@@ -1,0 +1,33 @@
+{
+  "rate": 200,
+  "duration": "60s",
+  "finished_at": "2026-12-03T16:23:36.313Z",
+  "metrics": {
+    "http_reqs": {
+      "count": 12006,
+      "rate": 199.8817857298184
+    },
+    "http_req_failed": {
+      "passes": 0,
+      "fails": 12006,
+      "rate": 0
+    },
+    "http_req_duration": {
+      "med": 4.7814605,
+      "p(90)": 15.326688,
+      "p(95)": 17.96388975,
+      "p(99)": 23.405475100000015,
+      "max": 56.273087,
+      "avg": 7.26168756113609,
+      "min": 1.367238
+    },
+    "checks": {
+      "passes": 12001,
+      "fails": 0,
+      "rate": 1
+    },
+    "dropped_iterations": {
+      "count": 0
+    }
+  }
+}
