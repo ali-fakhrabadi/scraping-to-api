@@ -1,0 +1,50 @@
+# Alert rules for the scraping pipeline. Unit-tested with `promtool test rules alerts.test.yml`.
+groups:
+  - name: scraping
+    rules:
+      - alert: ScrapeLowYield
+        # The run stored far fewer rows than the spider's recent healthy runs: the usual sign
+        # that the page layout changed and the selectors stopped matching.
+        expr: scrape_last_run_low_yield == 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.spider }}: last crawl stored far fewer rows than usual"
+          description: >-
+            {{ $labels.spider }} stored {{ with printf "scrape_last_run_rows{spider='%s'}" $labels.spider | query }}{{ . | first | value }}{{ end }}
+            rows; the recent median is
+            {{ with printf "scrape_last_run_baseline_rows{spider='%s'}" $labels.spider | query }}{{ . | first | value }}{{ end }}.
+            Check the saved validation errors (GET /v1/runs) and the site's markup.
+
+      - alert: ScrapeRunFailed
+        expr: scrape_last_run_success == 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.spider }}: last crawl did not finish normally"
+
+      - alert: ScrapeStale
+        # Crawls run daily; two missed days means the scheduler or the crawler is stuck.
+        expr: time() - scrape_last_run_timestamp_seconds > 2 * 86400 + 3600
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.spider }}: no finished crawl for more than two days"
+
+      - alert: ScrapeValidationFailures
+        # More than 5 % of the last run's rows were rejected by validation.
+        expr: >-
+          scrape_last_run_invalid_items
+            / clamp_min(scrape_last_run_rows + scrape_last_run_invalid_items, 1) > 0.05
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.spider }}: more than 5 % of scraped items failed validation"
+
+      - alert: ScrapingApiDown
+        expr: up{job="scraping-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The scraping read API is not answering /metrics"

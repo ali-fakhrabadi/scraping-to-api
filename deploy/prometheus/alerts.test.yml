@@ -1,0 +1,89 @@
+# promtool test rules deploy/prometheus/alerts.test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 30s
+
+tests:
+  # A healthy books crawl, then the same spider after a layout change: 0 rows vs 1000 usual.
+  - interval: 30s
+    input_series:
+      - series: 'scrape_last_run_low_yield{spider="books"}'
+        values: "0x9 1x9"
+      - series: 'scrape_last_run_rows{spider="books"}'
+        values: "1000x9 0x9"
+      - series: 'scrape_last_run_baseline_rows{spider="books"}'
+        values: "1000x19"
+      - series: 'scrape_last_run_success{spider="books"}'
+        values: "1x19"
+      - series: 'scrape_last_run_invalid_items{spider="books"}'
+        values: "0x19"
+      - series: 'scrape_last_run_timestamp_seconds{spider="books"}'
+        values: "0x19"
+      - series: 'up{job="scraping-api"}'
+        values: "1x19"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ScrapeLowYield
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ScrapeLowYield
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              spider: books
+            exp_annotations:
+              summary: "books: last crawl stored far fewer rows than usual"
+              description: >-
+                books stored 0
+                rows; the recent median is
+                1000.
+                Check the saved validation errors (GET /v1/runs) and the site's markup.
+      - eval_time: 6m
+        alertname: ScrapeRunFailed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ScrapeValidationFailures
+        exp_alerts: []
+
+  # Failed run, too many invalid items, no crawl for days, API down.
+  - interval: 1h
+    input_series:
+      - series: 'scrape_last_run_success{spider="quotes"}'
+        values: "0x60"
+      - series: 'scrape_last_run_rows{spider="quotes"}'
+        values: "90x60"
+      - series: 'scrape_last_run_invalid_items{spider="quotes"}'
+        values: "10x60"
+      - series: 'scrape_last_run_timestamp_seconds{spider="quotes"}'
+        values: "0x60"
+      - series: 'up{job="scraping-api"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: ScrapeRunFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, spider: quotes}
+            exp_annotations:
+              summary: "quotes: last crawl did not finish normally"
+      - eval_time: 1h
+        alertname: ScrapeValidationFailures
+        exp_alerts:
+          - exp_labels: {severity: info, spider: quotes}
+            exp_annotations:
+              summary: "quotes: more than 5 % of scraped items failed validation"
+      - eval_time: 1d
+        alertname: ScrapeStale
+        exp_alerts: []
+      - eval_time: 50h
+        alertname: ScrapeStale
+        exp_alerts:
+          - exp_labels: {severity: warning, spider: quotes}
+            exp_annotations:
+              summary: "quotes: no finished crawl for more than two days"
+      - eval_time: 1h
+        alertname: ScrapingApiDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: scraping-api}
+            exp_annotations:
+              summary: "The scraping read API is not answering /metrics"
