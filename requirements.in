@@ -1,0 +1,7 @@
+# Crawler and scheduler runtime (Playwright base image).
+-r requirements-api.in
+scrapy
+scrapy-playwright
+# Must match the Chromium build in the Playwright base image (mcr.microsoft.com/playwright/python v1.64.1).
+playwright==1.64.1
+apscheduler<4

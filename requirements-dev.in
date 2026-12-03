@@ -1,0 +1,8 @@
+-r requirements.in
+pytest
+pytest-cov
+coverage[toml]>=7.10
+httpx
+ruff
+mypy
+pip-audit

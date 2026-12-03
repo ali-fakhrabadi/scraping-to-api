@@ -1,0 +1,77 @@
+[project]
+name = "scraping-to-api"
+version = "0.1.0"
+description = "Scheduled, polite web scraping into PostgreSQL, served by a FastAPI read API with metrics and low-yield alerts."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12,<3.13"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "C4", "SIM", "RUF", "PT", "RET", "ARG", "BLE", "DTZ"]
+ignore = [
+    "B008",   # FastAPI Query()/Depends() in defaults is the framework's idiom
+    "E501",   # line length is the formatter's job; long strings and URLs stay whole
+    "RUF001", # the sites use typographic quotes; the parsers strip them on purpose
+    "RUF012", # class attributes such as name/custom_settings are Scrapy's idiom
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S104", "S105", "S106", "S108", "S310", "S603", "ARG001", "ARG002", "PT011", "PT018", "RUF043"]
+# Scrapy calls these with fixed signatures (spider, **kwargs) whether or not they are used.
+"src/scraping_to_api/spiders/**" = ["ARG002"]
+"src/scraping_to_api/crawl/pipelines.py" = ["ARG002"]
+"scripts/**" = ["S310", "S603", "S607"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["scraping_to_api"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+warn_unused_ignores = true
+mypy_path = "src"
+packages = ["scraping_to_api"]
+
+[[tool.mypy.overrides]]
+module = ["scrapy_playwright", "scrapy_playwright.*", "apscheduler", "apscheduler.*", "itemadapter"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Scrapy's Spider/Request APIs are partly untyped; subclassing them is the documented pattern.
+module = ["scraping_to_api.spiders.*", "scraping_to_api.crawl.*"]
+disallow_subclassing_any = false
+disallow_untyped_calls = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra --strict-markers"
+markers = [
+    "db: needs a real PostgreSQL (DB_* environment variables)",
+    "e2e: runs real Scrapy crawls in subprocesses against a local copy of the sites",
+    "browser: needs Chromium for Playwright",
+]
+filterwarnings = [
+    "error::pytest.PytestUnraisableExceptionWarning",
+    # FastAPI's TestClient still uses httpx; the replacement is not released for it yet.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
+
+[tool.coverage.run]
+source = ["scraping_to_api"]
+branch = true
+# The end-to-end tests start real `scrapy crawl` processes; measure them too.
+patch = ["subprocess"]
+parallel = true
+sigterm = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ["if __name__ == .__main__.:", "if TYPE_CHECKING:"]

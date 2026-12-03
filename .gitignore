@@ -1,0 +1,24 @@
+# Secrets and local configuration: never committed.
+secrets/
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Generated run output (results worth keeping are copied into docs/results/)
+out/
+loadtest/out/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

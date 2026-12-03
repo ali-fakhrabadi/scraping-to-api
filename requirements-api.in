@@ -1,0 +1,7 @@
+# Read API runtime (the slim API image installs only these).
+fastapi
+uvicorn[standard]
+psycopg[binary]
+psycopg-pool
+pydantic
+prometheus-client

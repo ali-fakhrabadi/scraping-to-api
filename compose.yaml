@@ -1,0 +1,187 @@
+# Scheduled scraping pipeline - Docker Compose stack.
+#
+#   scripts/init-secrets.sh          # once: generate ./secrets (Docker secrets, never in Git)
+#   cp .env.example .env             # optional: schedule, crawl delay, API port, alert webhook
+#   docker compose up -d --build     # migrate, then start the scheduler and the API
+#   docker compose run --rm crawl books     # one crawl now (also: quotes, quotes_js)
+#   docker compose --profile monitoring up -d   # + Prometheus with the alert rules
+#
+# Database roles (deploy/postgres/initdb, on first start):
+#   postgres superuser (admin only), scraper (migrations + crawl writes), api_reader (SELECT).
+
+name: scraping-to-api
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: *default-logging
+
+x-crawler-env: &crawler-env
+  DB_HOST: postgres
+  DB_NAME: scraping
+  DB_USER: scraper
+  DB_PASSWORD_FILE: /run/secrets/scraper_db_password
+  CRAWL_DELAY: ${CRAWL_DELAY:-1.0}
+  CRAWL_LOG_LEVEL: ${CRAWL_LOG_LEVEL:-INFO}
+  LOW_YIELD_RATIO: ${LOW_YIELD_RATIO:-0.5}
+  BASELINE_RUNS: ${BASELINE_RUNS:-5}
+  ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+
+x-crawler: &crawler
+  <<: *hardened
+  build:
+    context: .
+    target: crawler
+  image: scraping-to-api-crawler:local
+  environment: *crawler-env
+  secrets: [scraper_db_password]
+  networks: [backend, egress]
+  init: true          # reaps Chromium's child processes
+  shm_size: 512m      # Chromium needs more than Docker's 64 MB /dev/shm
+
+services:
+  postgres:
+    <<: *hardened
+    image: postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: scraping
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password, scraper_db_password, api_db_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d scraping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [backend]
+
+  migrate:
+    <<: *crawler
+    command: ["python3", "-m", "scraping_to_api", "migrate"]
+    restart: "no"
+    networks: [backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  scheduler:
+    <<: *crawler
+    command: ["python3", "-m", "scraping_to_api", "schedule"]
+    restart: unless-stopped
+    environment:
+      <<: *crawler-env
+      CRAWL_SCHEDULE: ${CRAWL_SCHEDULE:-books=0 3 * * *; quotes=20 3 * * *; quotes_js=40 3 * * *}
+      RUN_ON_START: ${RUN_ON_START:-}
+      HEARTBEAT_FILE: /tmp/scheduler-heartbeat
+    healthcheck:
+      test: ["CMD-SHELL", "test $$(( $$(date +%s) - $$(cat /tmp/scheduler-heartbeat) )) -lt 120"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # One-off crawls: docker compose run --rm crawl <spider>
+  crawl:
+    <<: *crawler
+    entrypoint: ["python3", "-m", "scraping_to_api", "crawl"]
+    command: ["books"]
+    restart: "no"
+    profiles: [manual]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  api:
+    <<: *hardened
+    build:
+      context: .
+      target: api
+    image: scraping-to-api-api:local
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      DB_HOST: postgres
+      DB_NAME: scraping
+      DB_USER: api_reader
+      DB_PASSWORD_FILE: /run/secrets/api_db_password
+    secrets: [api_db_password]
+    ports:
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8000}:8000"
+    networks: [backend, edge]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Lint, type check and tests: scripts/check.sh (uses the scraping_test database).
+  dev:
+    build:
+      context: .
+      target: dev
+    image: scraping-to-api-dev:local
+    profiles: [dev]
+    user: "${DEV_UID:-1000}"
+    environment:
+      HOME: /tmp
+      DB_HOST: postgres
+      DB_NAME: scraping_test
+      DB_USER: scraper
+      DB_PASSWORD_FILE: /run/secrets/scraper_db_password
+      COVERAGE_FILE: /tmp/.coverage
+    secrets: [scraper_db_password]
+    volumes:
+      - .:/repo
+    shm_size: 512m
+    init: true
+    networks: [backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  prometheus:
+    <<: *hardened
+    image: prom/prometheus:v3.15.1
+    profiles: [monitoring]
+    restart: unless-stopped
+    read_only: true
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./deploy/prometheus:/etc/prometheus:ro
+      - promdata:/prometheus
+    ports:
+      - "${PROMETHEUS_BIND:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
+    networks: [backend, edge]
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  scraper_db_password:
+    file: ./secrets/scraper_db_password
+  api_db_password:
+    file: ./secrets/api_db_password
+
+volumes:
+  pgdata:
+  promdata:
+
+networks:
+  backend:
+    internal: true    # PostgreSQL has no route to the internet
+  egress: {}          # crawlers reach the sites
+  edge: {}            # published API and Prometheus ports
