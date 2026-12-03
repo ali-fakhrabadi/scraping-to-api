@@ -1,0 +1,147 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  PROMETHEUS_IMAGE: prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
+
+jobs:
+  test:
+    name: Lint, types, tests (PostgreSQL + Chromium), coverage, audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: scraping
+          # Throwaway superuser for a database that only exists during this job.
+          POSTGRES_PASSWORD: ci-superuser-${{ github.run_id }}
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d scraping" --health-interval 5s
+          --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Create the least-privilege roles with the deployment's own init script
+        env:
+          PG: ${{ job.services.postgres.id }}
+        run: |
+          dir=$(mktemp -d)
+          for name in scraper_db_password api_db_password; do
+            openssl rand -hex 24 > "$dir/$name"
+            echo "::add-mask::$(cat "$dir/$name")"
+          done
+          docker exec "$PG" mkdir -p /run/secrets
+          docker cp "$dir/." "$PG:/run/secrets/"
+          docker cp deploy/postgres/initdb/10-create-roles.sh "$PG:/tmp/roles.sh"
+          docker exec -e POSTGRES_USER=postgres -e POSTGRES_DB=scraping "$PG" bash /tmp/roles.sh
+          echo "DB_PASSWORD=$(cat "$dir/scraper_db_password")" >> "$GITHUB_ENV"
+          rm -rf "$dir"
+      - name: Install locked dependencies (hash-checked) and Chromium for Playwright
+        run: |
+          python -m pip install --require-hashes -r requirements-dev.txt
+          python -m playwright install --with-deps chromium
+      - name: Lint and format
+        run: ruff check . && ruff format --check .
+      - name: Type check
+        run: mypy
+      - name: Tests with coverage (unit, PostgreSQL integration, end-to-end crawls)
+        env:
+          DB_HOST: 127.0.0.1
+          DB_NAME: scraping_test
+          DB_USER: scraper
+          COVERAGE_FILE: ${{ runner.temp }}/.coverage
+        run: python -m pytest -p no:cacheprovider --cov --cov-report=term --cov-fail-under=90
+      - name: Dependency vulnerability audit
+        run: pip-audit --strict --disable-pip --require-hashes -r requirements.txt
+
+  alert-rules:
+    name: Prometheus alert rules (promtool)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check and unit-test the rules
+        run: |
+          for cmd in "check rules alerts.yml" "check config prometheus.yml" "test rules alerts.test.yml"; do
+            docker run --rm --network none -v "$PWD/deploy/prometheus:/etc/prometheus:ro" \
+              -w /etc/prometheus --entrypoint promtool "$PROMETHEUS_IMAGE" $cmd
+          done
+
+  stack:
+    name: Containers - build, scan, start the stack, smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: [test]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure a throwaway deployment
+        run: |
+          sh scripts/init-secrets.sh
+          cp .env.example .env
+          docker compose config --quiet
+      - name: Build images
+        run: docker compose build
+      - name: Scan the API image (fixed HIGH/CRITICAL fail the build)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            --no-progress scraping-to-api-api:local
+      - name: Start the stack and run the smoke test (local copy of the site, no real crawling)
+        run: |
+          docker compose up -d --wait
+          sh scripts/smoke.sh
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 200
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks (full history)
+        run: |
+          docker run --rm -v "$PWD:/repo" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            "$GITLEAKS_IMAGE" git /repo --redact --no-banner --exit-code 1
+
+  dependency-review:
+    name: Dependency and license review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
