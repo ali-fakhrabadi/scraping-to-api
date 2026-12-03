@@ -1,0 +1,21 @@
+# k6 in its own Compose project, on the main stack's "edge" network, so it reaches the API
+# the same way a client would (through uvicorn, as the read-only database role).
+#
+#   docker compose -f loadtest/compose.yaml run --rm k6 run -e RATE=50 /scripts/api.js
+name: scraping-to-api-loadtest
+
+services:
+  k6:
+    image: grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8
+    user: "${DEV_UID:-1000}"
+    environment:
+      API_URL: ${API_URL:-http://api:8000}
+    volumes:
+      - ./:/scripts:ro
+      - ./out:/out
+    networks: [edge]
+
+networks:
+  edge:
+    name: scraping-to-api_edge
+    external: true
