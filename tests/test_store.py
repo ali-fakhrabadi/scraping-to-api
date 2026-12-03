@@ -65,6 +65,7 @@ def test_same_quote_from_both_spiders_is_one_row_with_both_sources(db: Any) -> N
 def make_pipelines(db: Any, spider_name: str = "books") -> tuple[Any, ...]:
     crawler = get_crawler(Spider)
     spider = Spider(name=spider_name)
+    crawler.spider = spider
     assert crawler.stats is not None
     crawler.stats.set_value("run/id", start_run(db, spider_name))
     pipes = (
@@ -73,13 +74,13 @@ def make_pipelines(db: Any, spider_name: str = "books") -> tuple[Any, ...]:
         PostgresPipeline.from_crawler(crawler),
     )
     for pipe in pipes:
-        pipe.open_spider(spider)
+        pipe.open_spider()
     return crawler, spider, pipes
 
 
 def run_item(pipes: tuple[Any, ...], spider: Spider, item: dict[str, Any]) -> dict[str, Any]:
     for pipe in pipes:
-        item = pipe.process_item(item, spider)
+        item = pipe.process_item(item)
     return item
 
 
@@ -96,16 +97,17 @@ def test_pipelines_validate_deduplicate_and_store(db: Any) -> None:
         run_item(pipes, spider, {"url": "https://x.example/"})
     for pipe in pipes:
         if hasattr(pipe, "close_spider"):
-            pipe.close_spider(spider)
+            pipe.close_spider()
 
     stats = crawler.stats.get_stats()
     assert stats["db/inserted"] == 1
     assert stats["pipeline/duplicates"] == 1
     assert stats["pipeline/invalid"] == 2
     errors = db.execute(
-        "SELECT kind, url, errors, raw FROM validation_errors ORDER BY id"
+        "SELECT kind, url, errors, raw, spider FROM validation_errors ORDER BY id"
     ).fetchall()
     assert [e[0] for e in errors] == ["book", "unknown"]
+    assert {e[4] for e in errors} == {"books"}
     assert {e["loc"][0] for e in errors[0][2]} == {"upc", "rating"}
     assert errors[0][3]["upc"] == "XYZ"
     assert db.execute("SELECT count(*) FROM books").fetchone()[0] == 1

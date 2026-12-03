@@ -1,4 +1,6 @@
-"""Item pipelines: validate -> de-duplicate within the run -> upsert into PostgreSQL."""
+"""Item pipelines: validate -> de-duplicate within the run -> upsert into PostgreSQL.
+
+Methods take no ``spider`` argument (Scrapy 2.20+); the spider comes from the crawler."""
 
 from __future__ import annotations
 
@@ -8,7 +10,6 @@ from typing import Any
 
 import psycopg
 from pydantic import ValidationError
-from scrapy import Spider
 from scrapy.crawler import Crawler
 from scrapy.exceptions import DropItem
 
@@ -31,6 +32,11 @@ class _Pipeline:
         return cls(crawler)
 
     @property
+    def spider_name(self) -> str:
+        spider = self.crawler.spider
+        return spider.name if spider is not None else "unknown"
+
+    @property
     def run_id(self) -> int | None:
         value = self.stats.get_value("run/id")
         return int(value) if value is not None else None
@@ -39,10 +45,10 @@ class _Pipeline:
 class _DatabasePipeline(_Pipeline):
     conn: psycopg.Connection[Any] | None = None
 
-    def open_spider(self, spider: Spider) -> None:
-        self.conn = connect(application_name=f"crawl:{spider.name}:{type(self).__name__}")
+    def open_spider(self) -> None:
+        self.conn = connect(application_name=f"crawl:{self.spider_name}:{type(self).__name__}")
 
-    def close_spider(self, spider: Spider) -> None:
+    def close_spider(self) -> None:
         if self.conn is not None:
             self.conn.close()
             self.conn = None
@@ -57,7 +63,7 @@ class _DatabasePipeline(_Pipeline):
 class ValidationPipeline(_DatabasePipeline):
     """Raw dict -> pydantic record. Failures are stored with their reasons and dropped."""
 
-    def process_item(self, item: Any, spider: Spider) -> dict[str, Any]:
+    def process_item(self, item: Any) -> dict[str, Any]:
         raw = dict(item)
         kind = str(raw.pop("kind", ""))
         model = MODELS.get(kind)
@@ -75,7 +81,7 @@ class ValidationPipeline(_DatabasePipeline):
             save_validation_error(
                 self.db,
                 run_id=self.run_id,
-                spider=spider.name,
+                spider=self.spider_name,
                 kind=kind or "unknown",
                 url=raw.get("url"),
                 errors=errors,
@@ -91,10 +97,10 @@ class ValidationPipeline(_DatabasePipeline):
 class DeduplicationPipeline(_Pipeline):
     """Drops a second copy of the same record (same natural key) within one run."""
 
-    def open_spider(self, spider: Spider) -> None:
+    def open_spider(self) -> None:
         self.seen: set[tuple[str, str]] = set()
 
-    def process_item(self, item: dict[str, Any], spider: Spider) -> dict[str, Any]:
+    def process_item(self, item: dict[str, Any]) -> dict[str, Any]:
         key = natural_key(item["record"])
         if key in self.seen:
             self.stats.inc_value("pipeline/duplicates")
@@ -106,7 +112,7 @@ class DeduplicationPipeline(_Pipeline):
 class PostgresPipeline(_DatabasePipeline):
     """Upserts each record and counts inserted / updated / unchanged rows."""
 
-    def process_item(self, item: dict[str, Any], spider: Spider) -> dict[str, Any]:
+    def process_item(self, item: dict[str, Any]) -> dict[str, Any]:
         record: Record = item["record"]
         outcome = upsert(self.db, record, self.run_id)
         self.stats.inc_value(f"db/{outcome}")

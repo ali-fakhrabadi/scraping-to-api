@@ -119,8 +119,11 @@ def normalise_tags(value: Any) -> Any:
 
 
 def slugify(name: str) -> str:
-    """The sites' own author slug rule: 'J.K. Rowling' -> 'J-K-Rowling'."""
+    """The sites' own author slug rule: 'J.K. Rowling' -> 'J-K-Rowling',
+    "Madeleine L'Engle" -> 'Madeleine-LEngle' (apostrophes are dropped, not separators)."""
+    # Non-ASCII characters (accents, the typographic apostrophe) vanish in the ASCII step.
     ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    ascii_name = ascii_name.replace("'", "")
     return re.sub(r"[^A-Za-z0-9]+", "-", ascii_name).strip("-")
 
 

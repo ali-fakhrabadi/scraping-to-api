@@ -154,6 +154,10 @@ def test_author_rejects_bad_date() -> None:
         ("Thomas A. Edison", "Thomas-A-Edison"),
         ("Alexandre Dumas fils", "Alexandre-Dumas-fils"),
         ("Gabriel García Márquez", "Gabriel-Garcia-Marquez"),
+        # Found by the first live crawl: the JS pages have no author link, and the site drops
+        # apostrophes from slugs instead of turning them into a dash.
+        ("Madeleine L'Engle", "Madeleine-LEngle"),
+        ("Madeleine L’Engle", "Madeleine-LEngle"),
     ],
 )
 def test_slugify_matches_site_slugs(name: str, slug: str) -> None:
