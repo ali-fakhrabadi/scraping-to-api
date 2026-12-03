@@ -1,0 +1,93 @@
+"""Command line: migrate, crawl, schedule, export the OpenAPI schema.
+
+    python -m scraping_to_api migrate
+    python -m scraping_to_api crawl books [--start-url URL]
+    python -m scraping_to_api schedule
+    python -m scraping_to_api openapi docs/openapi.json
+
+``crawl`` exits 0 when the run finished, 2 when it finished but raised the low-yield alert,
+and 1 when it failed, so cron or CI can act on it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+
+SETTINGS_MODULE = "scraping_to_api.crawl.settings"
+
+
+def cmd_migrate(_: argparse.Namespace) -> int:
+    from scraping_to_api.db import connect, migrate
+
+    with connect(application_name="migrate") as conn:
+        applied = migrate(conn)
+    print(f"applied {len(applied)} migration(s): {', '.join(applied) or 'none pending'}")
+    return 0
+
+
+def cmd_crawl(args: argparse.Namespace) -> int:
+    os.environ.setdefault("SCRAPY_SETTINGS_MODULE", SETTINGS_MODULE)
+    from scrapy.crawler import CrawlerProcess
+    from scrapy.utils.project import get_project_settings
+
+    process = CrawlerProcess(get_project_settings())
+    crawler = process.create_crawler(args.spider)
+    kwargs = {"start_url": args.start_url} if args.start_url else {}
+    process.crawl(crawler, **kwargs)
+    process.start()
+    stats = crawler.stats.get_stats() if crawler.stats else {}
+    if stats.get("finish_reason") != "finished" or stats.get("run/id") is None:
+        return 1
+    return 2 if stats.get("run/low_yield") else 0
+
+
+def cmd_schedule(_: argparse.Namespace) -> int:  # pragma: no cover - long-running
+    from scraping_to_api.scheduler import main
+
+    main()
+    return 0
+
+
+def cmd_openapi(args: argparse.Namespace) -> int:
+    from scraping_to_api.api.app import create_app
+
+    text = json.dumps(create_app().openapi(), indent=2, ensure_ascii=False) + "\n"
+    Path(args.output).write_text(text, encoding="utf-8", newline="\n")
+    print(f"wrote {args.output}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="scraping_to_api", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("migrate", help="apply database migrations").set_defaults(func=cmd_migrate)
+    crawl = sub.add_parser("crawl", help="run one crawl now")
+    crawl.add_argument("spider", choices=["books", "quotes", "quotes_js"])
+    crawl.add_argument("--start-url", help="crawl a copy of the site (tests, demos)")
+    crawl.set_defaults(func=cmd_crawl)
+    sub.add_parser("schedule", help="run crawls on the cron schedule").set_defaults(
+        func=cmd_schedule
+    )
+    openapi = sub.add_parser("openapi", help="write the API's OpenAPI schema")
+    openapi.add_argument("output")
+    openapi.set_defaults(func=cmd_openapi)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command != "crawl":  # Scrapy configures logging for crawls itself
+        logging.basicConfig(
+            level=os.environ.get("LOG_LEVEL", "INFO"),
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        )
+    return int(args.func(args))
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
