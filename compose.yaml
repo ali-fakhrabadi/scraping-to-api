@@ -7,7 +7,8 @@
 #   docker compose --profile monitoring up -d   # + Prometheus with the alert rules
 #
 # Database roles (deploy/postgres/initdb, on first start):
-#   postgres superuser (admin only), scraper (migrations + crawl writes), api_reader (SELECT).
+#   postgres superuser (admin only), scraper (owns the schema, migrations), crawler (SELECT,
+#   INSERT, UPDATE for the crawls), api_reader (SELECT).
 
 name: scraping-to-api
 
@@ -25,8 +26,8 @@ x-hardened: &hardened
 x-crawler-env: &crawler-env
   DB_HOST: postgres
   DB_NAME: scraping
-  DB_USER: scraper
-  DB_PASSWORD_FILE: /run/secrets/scraper_db_password
+  DB_USER: crawler
+  DB_PASSWORD_FILE: /run/secrets/crawler_db_password
   CRAWL_DELAY: ${CRAWL_DELAY:-1.0}
   CRAWL_LOG_LEVEL: ${CRAWL_LOG_LEVEL:-INFO}
   LOW_YIELD_RATIO: ${LOW_YIELD_RATIO:-0.5}
@@ -40,7 +41,7 @@ x-crawler: &crawler
     target: crawler
   image: scraping-to-api-crawler:local
   environment: *crawler-env
-  secrets: [scraper_db_password]
+  secrets: [crawler_db_password]
   networks: [backend, egress]
   init: true          # reaps Chromium's child processes
   shm_size: 512m      # Chromium needs more than Docker's 64 MB /dev/shm
@@ -55,7 +56,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_DB: scraping
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
-    secrets: [postgres_password, scraper_db_password, api_db_password]
+    secrets: [postgres_password, scraper_db_password, crawler_db_password, api_db_password]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
@@ -70,6 +71,12 @@ services:
     <<: *crawler
     command: ["python3", "-m", "scraping_to_api", "migrate"]
     restart: "no"
+    environment:
+      DB_HOST: postgres
+      DB_NAME: scraping
+      DB_USER: scraper    # owns the schema; the crawls themselves cannot change it
+      DB_PASSWORD_FILE: /run/secrets/scraper_db_password
+    secrets: [scraper_db_password]
     networks: [backend]
     depends_on:
       postgres:
@@ -173,6 +180,8 @@ secrets:
     file: ./secrets/postgres_password
   scraper_db_password:
     file: ./secrets/scraper_db_password
+  crawler_db_password:
+    file: ./secrets/crawler_db_password
   api_db_password:
     file: ./secrets/api_db_password
 

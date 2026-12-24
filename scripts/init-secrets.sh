@@ -8,7 +8,7 @@ mkdir -p secrets
 # through the 0700 directory.
 chmod 700 secrets
 umask 022
-for name in postgres_password scraper_db_password api_db_password; do
+for name in postgres_password scraper_db_password crawler_db_password api_db_password; do
     if [ ! -s "secrets/$name" ]; then
         openssl rand -base64 36 | tr '+/' '-_' | tr -d '=\n' > "secrets/$name"
         echo "created secrets/$name"

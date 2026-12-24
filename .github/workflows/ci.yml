@@ -49,14 +49,16 @@ jobs:
           PG: ${{ job.services.postgres.id }}
         run: |
           dir=$(mktemp -d)
-          for name in scraper_db_password api_db_password; do
+          for name in scraper_db_password crawler_db_password api_db_password; do
             openssl rand -hex 24 > "$dir/$name"
             echo "::add-mask::$(cat "$dir/$name")"
           done
           docker exec "$PG" mkdir -p /run/secrets
           docker cp "$dir/." "$PG:/run/secrets/"
-          docker cp deploy/postgres/initdb/10-create-roles.sh "$PG:/tmp/roles.sh"
-          docker exec -e POSTGRES_USER=postgres -e POSTGRES_DB=scraping "$PG" bash /tmp/roles.sh
+          docker cp deploy/postgres/initdb "$PG:/tmp/initdb"
+          for script in 10-create-roles.sh 20-create-crawler-role.sh; do
+            docker exec -e POSTGRES_USER=postgres -e POSTGRES_DB=scraping "$PG" bash "/tmp/initdb/$script"
+          done
           echo "DB_PASSWORD=$(cat "$dir/scraper_db_password")" >> "$GITHUB_ENV"
           rm -rf "$dir"
       - name: Install locked dependencies (hash-checked) and Chromium for Playwright
@@ -108,11 +110,14 @@ jobs:
           docker compose config --quiet
       - name: Build images
         run: docker compose build
-      - name: Scan the API image (fixed HIGH/CRITICAL fail the build)
+      - name: Scan the API and crawler images (fixed HIGH/CRITICAL fail the build)
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
-            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
-            --no-progress scraping-to-api-api:local
+          for image in scraping-to-api-api:local scraping-to-api-crawler:local; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              -v trivy-cache:/root/.cache "$TRIVY_IMAGE" image \
+              --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+              --no-progress "$image"
+          done
       - name: Start the stack and run the smoke test (local copy of the site, no real crawling)
         run: |
           docker compose up -d --wait

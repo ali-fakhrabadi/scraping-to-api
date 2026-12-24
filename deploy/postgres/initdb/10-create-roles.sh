@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs once, when the PostgreSQL data volume is first initialised.
 #
-#   scraper     owns the database and schema: runs migrations, writes crawl results
+#   scraper     owns the database and schema: runs migrations
+#   crawler     writes crawl results, cannot change or empty tables (20-create-crawler-role.sh)
 #   api_reader  the read API: SELECT only (granted by the migrations)
 #
 # Passwords come from mounted secret files and reach psql through its environment

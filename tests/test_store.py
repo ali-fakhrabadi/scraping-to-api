@@ -126,3 +126,17 @@ def test_api_role_can_only_read(db: Any) -> None:
             (table,) * 4,
         ).fetchone()
         assert can == (True, False, False, False), table
+
+
+@pytest.mark.db
+def test_crawler_role_can_write_rows_but_not_remove_them(db: Any) -> None:
+    def allowed(table: str) -> set[str]:
+        privileges = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
+        query = "SELECT has_table_privilege('crawler', %s, %s)"
+        return {p for p in privileges if db.execute(query, (table, p)).fetchone()[0]}
+
+    for table in ("crawl_runs", "books", "authors", "quotes", "validation_errors"):
+        assert allowed(table) == {"SELECT", "INSERT", "UPDATE"}
+    assert allowed("schema_migrations") == set()
+    schema = db.execute("SELECT has_schema_privilege('crawler', 'public', 'CREATE')").fetchone()
+    assert schema == (False,)
