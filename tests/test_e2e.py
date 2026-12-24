@@ -4,6 +4,7 @@ the sites, into the test database. Includes the simulated source change."""
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -168,3 +169,21 @@ def test_scrapy_shell_leaves_no_run(db: Any, serve: Any, options: list[str]) -> 
     )
     assert "200" in result.stdout, result.stderr[-3000:]
     assert db.execute("SELECT count(*) FROM crawl_runs").fetchone()[0] == 0
+
+
+def test_failing_pages_and_parser_errors_are_counted_once(
+    db: Any, serve: Any, tmp_path: Path
+) -> None:
+    """One book page always answers 503; another has an image URL that makes the parser raise."""
+    root = tmp_path / "books"
+    shutil.copytree(BOOKS_SITE, root)
+    down, malformed = sorted((root / "catalogue").glob("*_*/index.html"))[:2]
+    html = malformed.read_text(encoding="utf-8")
+    malformed.write_text(html.replace('src="../../media/', 'src="http://['), encoding="utf-8")
+    site = serve(root, unavailable=f"/catalogue/{down.parent.name}/index.html")
+    result = crawl("books", f"{site.url}/catalogue/page-1.html")
+    assert result.returncode == 0, result.stderr[-3000:]
+    run = last_run(db)
+    assert run["http_errors"] == 1
+    assert run["spider_errors"] == 1
+    assert run["inserted"] == 38

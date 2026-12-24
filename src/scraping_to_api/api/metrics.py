@@ -37,11 +37,12 @@ GAUGES: tuple[tuple[str, str, str], ...] = (
     ("scrape_last_run_timestamp_seconds", "When the spider's last run ended (Unix time).", "finished_ts"),
     ("scrape_last_run_success", "1 if the spider's last run finished normally.", "success"),
     ("scrape_last_run_rows", "Rows stored by the spider's last run.", "rows_stored"),
-    ("scrape_last_run_baseline_rows", "Median rows of the spider's recent healthy runs.", "baseline_rows"),
-    ("scrape_last_run_low_yield", "1 if the last run stored far fewer rows than usual.", "low_yield"),
+    ("scrape_last_run_baseline_rows", "Usual rows of the spider (highest median of its recent healthy runs).", "baseline_rows"),
+    ("scrape_last_run_low_yield", "1 if the last run stored far fewer rows than usual and was not accepted.", "low_yield"),
     ("scrape_last_run_pages", "Pages fetched by the spider's last run.", "pages"),
     ("scrape_last_run_duration_seconds", "Duration of the spider's last run.", "duration_seconds"),
     ("scrape_last_run_invalid_items", "Items rejected by validation in the last run.", "items_invalid"),
+    ("scrape_last_run_spider_errors", "Pages whose parsing raised an exception in the last run.", "spider_errors"),
 )  # fmt: skip
 
 

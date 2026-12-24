@@ -1,13 +1,19 @@
 """Crawl run history and the low-yield check.
 
-A run is "low yield" when it stores fewer than ``LOW_YIELD_RATIO`` x the median rows of the
-spider's last ``BASELINE_RUNS`` healthy runs. That is what a changed page layout usually looks
-like: the crawl still "succeeds", but the selectors match little or nothing.
+A run is "low yield" when it stores fewer than ``LOW_YIELD_RATIO`` x the spider's usual rows.
+That is what a changed page layout usually looks like: the crawl still "succeeds", but the
+selectors match little or nothing.
+
+"Usual" is the median of ``BASELINE_RUNS`` healthy runs in a row, and the highest such median
+within the last ``TREND_RUNS`` healthy runs counts. So a source that loses a few rows in every run
+is noticed too, instead of pulling its own baseline down. When a source really has become smaller,
+``accept_run`` makes the new size the usual one.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -25,6 +31,7 @@ log = logging.getLogger(__name__)
 class RunCounters:
     pages: int = 0
     http_errors: int = 0
+    spider_errors: int = 0
     items_scraped: int = 0
     items_invalid: int = 0
     duplicates: int = 0
@@ -33,14 +40,20 @@ class RunCounters:
     unchanged: int = 0
 
     @classmethod
-    def from_stats(cls, stats: dict[str, Any]) -> RunCounters:
+    def from_stats(cls, stats: dict[str, Any], retry_codes: Iterable[int] = ()) -> RunCounters:
         def get(key: str) -> int:
             return int(stats.get(key, 0) or 0)
 
+        # A page that still answers 503 after the last retry is counted by both Scrapy
+        # middlewares; what is left of max_reached are requests that never got an answer.
+        ignored = "httperror/response_ignored"
+        answered = sum(get(f"{ignored}_status_count/{code}") for code in retry_codes)
+        unanswered = max(get("retry/max_reached") - answered, 0)
         return cls(
             # Pages the spider parsed: every response except robots.txt.
             pages=max(get("response_received_count") - get("robotstxt/response_count"), 0),
-            http_errors=get("httperror/response_ignored_count") + get("retry/max_reached"),
+            http_errors=get(f"{ignored}_count") + unanswered,
+            spider_errors=get("spider_exceptions/count"),
             items_scraped=get("item_scraped_count") + get("item_dropped_count"),
             items_invalid=get("pipeline/invalid"),
             duplicates=get("pipeline/duplicates"),
@@ -86,6 +99,7 @@ class RunResult:
             "threshold_ratio": settings.low_yield_ratio,
             "pages": self.counters.pages,
             "items_invalid": self.counters.items_invalid,
+            "spider_errors": self.counters.spider_errors,
             "finish_reason": self.finish_reason,
             "started_at": self.started_at.isoformat(),
             "finished_at": self.finished_at.isoformat(),
@@ -122,17 +136,52 @@ def close_lost_runs(conn: psycopg.Connection[Any], spider: str) -> list[int]:
     return sorted(int(row[0]) for row in rows)
 
 
-def baseline(conn: psycopg.Connection[Any], spider: str, before_id: int, runs: int) -> float | None:
-    """Median rows stored by the spider's last ``runs`` finished, healthy runs before this one."""
+def baseline(
+    conn: psycopg.Connection[Any], spider: str, before_id: int, runs: int, trend_runs: int
+) -> float | None:
+    """The spider's usual rows: the highest median of ``runs`` healthy runs in a row.
+
+    Looks at the last ``trend_runs`` finished, healthy runs before this one, newest first in
+    blocks of ``runs``; the newest block counts even when it is not full. Runs before the last
+    accepted run are ignored.
+    """
     row = conn.execute(
-        "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY rows_stored) FROM ("
-        " SELECT rows_stored FROM crawl_runs"
-        " WHERE spider = %s AND id < %s AND status = 'finished' AND NOT low_yield"
-        " ORDER BY id DESC LIMIT %s) recent",
-        (spider, before_id, runs),
+        "WITH healthy AS ("
+        " SELECT rows_stored, (row_number() OVER (ORDER BY id DESC) - 1) / %(runs)s AS block"
+        " FROM crawl_runs WHERE spider = %(spider)s AND id < %(before)s"
+        " AND status = 'finished' AND (accepted OR NOT low_yield)"
+        " AND id >= coalesce((SELECT max(id) FROM crawl_runs"
+        "  WHERE spider = %(spider)s AND id < %(before)s AND accepted), 0)"
+        " ORDER BY id DESC LIMIT %(trend)s),"
+        " medians AS ("
+        " SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY rows_stored) AS usual"
+        " FROM healthy GROUP BY block HAVING block = 0 OR count(*) = %(runs)s)"
+        " SELECT max(usual) FROM medians",
+        {"spider": spider, "before": before_id, "runs": runs, "trend": trend_runs},
     ).fetchone()
     value = row[0] if row else None
     return float(value) if isinstance(value, int | float | Decimal) else None
+
+
+def accept_run(conn: psycopg.Connection[Any], spider: str) -> tuple[int, int]:
+    """Make the spider's last finished run the new usual size. Returns its id and rows.
+
+    For a source that has really become smaller: later runs are compared with this one and its
+    successors, so the alert ends. The run keeps its ``low_yield`` flag in the history.
+    """
+    row = conn.execute(
+        "SELECT id, rows_stored FROM crawl_runs WHERE spider = %s AND status = 'finished'"
+        " ORDER BY id DESC LIMIT 1",
+        (spider,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"{spider} has no finished run")
+    run_id, rows = int(row[0]), int(row[1])
+    if rows == 0:
+        # Every later run would pass against a baseline of zero rows.
+        raise ValueError(f"run {run_id} of {spider} stored no rows; it cannot be the usual size")
+    conn.execute("UPDATE crawl_runs SET accepted = true WHERE id = %s", (run_id,))
+    return run_id, rows
 
 
 def is_low_yield(rows: int, baseline_rows: float | None, ratio: float) -> bool:
@@ -151,11 +200,12 @@ def finish_run(
     settings: AlertSettings,
 ) -> RunResult:
     status = "finished" if finish_reason == "finished" else "failed"
-    usual = baseline(conn, spider, run_id, settings.baseline_runs)
+    usual = baseline(conn, spider, run_id, settings.baseline_runs, settings.trend_runs)
     low = is_low_yield(counters.rows_stored, usual, settings.low_yield_ratio)
     row = conn.execute(
         "UPDATE crawl_runs SET finished_at = clock_timestamp(), status = %(status)s,"
         " finish_reason = %(reason)s, pages = %(pages)s, http_errors = %(http_errors)s,"
+        " spider_errors = %(spider_errors)s,"
         " items_scraped = %(items_scraped)s, items_invalid = %(items_invalid)s,"
         " duplicates = %(duplicates)s, inserted = %(inserted)s, updated = %(updated)s,"
         " unchanged = %(unchanged)s, baseline_rows = %(baseline)s, low_yield = %(low)s"

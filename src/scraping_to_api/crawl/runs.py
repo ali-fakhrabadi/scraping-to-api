@@ -72,14 +72,17 @@ class RunRecorder:
         try:
             if self.run_id is None:
                 return
-            counters = RunCounters.from_stats(self.stats.get_stats())
+            counters = RunCounters.from_stats(
+                self.stats.get_stats(),
+                map(int, self.crawler.settings.getlist("RETRY_HTTP_CODES")),
+            )
             settings = AlertSettings.from_env()
             result = finish_run(conn, self.run_id, spider.name, counters, reason, settings)
             self.stats.set_value("run/low_yield", result.low_yield)
             self.stats.set_value("run/pages_per_minute", round(result.pages_per_minute, 2))
             log.info(
                 "crawl run %s %s: %s pages in %.1f s (%.1f pages/min), %s rows stored"
-                " (%s new, %s updated, %s unchanged), %s invalid, %s duplicates",
+                " (%s new, %s updated, %s unchanged), %s invalid, %s duplicates, %s HTTP errors, %s spider errors",
                 result.id,
                 result.status,
                 counters.pages,
@@ -91,6 +94,8 @@ class RunRecorder:
                 counters.unchanged,
                 counters.items_invalid,
                 counters.duplicates,
+                counters.http_errors,
+                counters.spider_errors,
             )
             if result.low_yield:
                 raise_alert(conn, result, settings)

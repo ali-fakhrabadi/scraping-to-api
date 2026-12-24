@@ -2,11 +2,13 @@
 
     python -m scraping_to_api migrate
     python -m scraping_to_api crawl books [--start-url URL]
+    python -m scraping_to_api accept books
     python -m scraping_to_api schedule
     python -m scraping_to_api openapi docs/openapi.json
 
 ``crawl`` exits 0 when the run finished, 2 when it finished but raised the low-yield alert,
 and 1 when it failed or its result could not be saved, so cron or CI can act on it.
+A wrong command line exits 1 too (argparse would use 2), so 2 always means low yield.
 """
 
 from __future__ import annotations
@@ -17,8 +19,15 @@ import logging
 import os
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 SETTINGS_MODULE = "scraping_to_api.crawl.settings"
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
 
 
 def cmd_migrate(_: argparse.Namespace) -> int:
@@ -55,6 +64,20 @@ def cmd_crawl(args: argparse.Namespace) -> int:
     return 2 if stats["run/low_yield"] else 0
 
 
+def cmd_accept(args: argparse.Namespace) -> int:
+    from scraping_to_api.db import connect
+    from scraping_to_api.runs import accept_run
+
+    with connect(application_name="accept") as conn:
+        try:
+            run_id, rows = accept_run(conn, args.spider)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+    print(f"accepted run {run_id}: {rows} rows are now the usual size for {args.spider}")
+    return 0
+
+
 def cmd_schedule(_: argparse.Namespace) -> int:  # pragma: no cover - long-running
     from scraping_to_api.scheduler import main
 
@@ -72,13 +95,16 @@ def cmd_openapi(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="scraping_to_api", description=__doc__.split("\n")[0])
+    parser = Parser(prog="scraping_to_api", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("migrate", help="apply database migrations").set_defaults(func=cmd_migrate)
     crawl = sub.add_parser("crawl", help="run one crawl now")
     crawl.add_argument("spider", choices=["books", "quotes", "quotes_js"])
     crawl.add_argument("--start-url", help="crawl a copy of the site (tests, demos)")
     crawl.set_defaults(func=cmd_crawl)
+    accept = sub.add_parser("accept", help="accept the last run's rows as the new usual size")
+    accept.add_argument("spider", choices=["books", "quotes", "quotes_js"])
+    accept.set_defaults(func=cmd_accept)
     sub.add_parser("schedule", help="run crawls on the cron schedule").set_defaults(
         func=cmd_schedule
     )

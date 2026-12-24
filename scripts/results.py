@@ -22,7 +22,7 @@ SELECT id, spider, status, finish_reason, started_at, finished_at,
        round(EXTRACT(EPOCH FROM finished_at - started_at)::numeric, 1) AS duration_seconds,
        pages, round((pages * 60 / EXTRACT(EPOCH FROM finished_at - started_at))::numeric, 1)
            AS pages_per_minute,
-       http_errors, items_scraped, items_invalid, duplicates, inserted, updated, unchanged,
+       http_errors, spider_errors, items_scraped, items_invalid, duplicates, inserted, updated, unchanged,
        rows_stored, baseline_rows, low_yield, alert_sent
 FROM crawl_runs WHERE status <> 'running' ORDER BY id
 """

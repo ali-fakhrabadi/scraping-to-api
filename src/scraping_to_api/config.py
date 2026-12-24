@@ -63,14 +63,19 @@ class AlertSettings:
 
     low_yield_ratio: float
     baseline_runs: int
+    trend_runs: int
     webhook_url: str | None
     webhook_timeout: float
 
     @classmethod
     def from_env(cls) -> AlertSettings:
+        baseline_runs = env_int("BASELINE_RUNS", 5)
+        if baseline_runs < 1:
+            raise ValueError(f"BASELINE_RUNS must be at least 1, not {baseline_runs}")
         return cls(
             low_yield_ratio=env_float("LOW_YIELD_RATIO", 0.5),
-            baseline_runs=env_int("BASELINE_RUNS", 5),
+            baseline_runs=baseline_runs,
+            trend_runs=max(env_int("TREND_RUNS", 30), baseline_runs),
             webhook_url=env("ALERT_WEBHOOK_URL") or None,
             webhook_timeout=env_float("ALERT_WEBHOOK_TIMEOUT", 10.0),
         )

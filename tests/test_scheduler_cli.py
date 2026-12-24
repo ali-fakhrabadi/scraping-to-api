@@ -146,3 +146,25 @@ def test_wrong_command_line_does_not_look_like_low_yield(argv: list[str], capsys
         cli.main(argv)
     assert stopped.value.code == 1  # 2 means "low yield"
     assert "error:" in capsys.readouterr().err
+
+
+def test_run_windows_are_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BASELINE_RUNS", "8")
+    monkeypatch.setenv("TREND_RUNS", "3")
+    assert AlertSettings.from_env().trend_runs == 8  # never shorter than the baseline
+    monkeypatch.setenv("BASELINE_RUNS", "0")
+    with pytest.raises(ValueError, match="BASELINE_RUNS must be at least 1"):
+        AlertSettings.from_env()
+
+
+@pytest.mark.db
+def test_cli_accept(db: Any, capsys: Any) -> None:
+    assert cli.main(["accept", "books"]) == 1
+    assert "no finished run" in capsys.readouterr().err
+    db.execute(
+        "INSERT INTO crawl_runs (spider, status, inserted, low_yield)"
+        " VALUES ('books', 'finished', 300, true)"
+    )
+    assert cli.main(["accept", "books"]) == 0
+    assert "300 rows are now the usual size for books" in capsys.readouterr().out
+    assert db.execute("SELECT low_yield, accepted FROM crawl_runs").fetchone() == (True, True)

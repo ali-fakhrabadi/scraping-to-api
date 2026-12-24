@@ -9,11 +9,13 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from psycopg import sql
 
 from conftest import BOOKS_SITE, QUOTES_SITE, html_response
+from scraping_to_api.api import queries
 from scraping_to_api.api.app import create_app
 from scraping_to_api.models import MODELS
-from scraping_to_api.runs import RunCounters, finish_run, start_run
+from scraping_to_api.runs import RunCounters, accept_run, finish_run, start_run
 from scraping_to_api.spiders.books import parse_book
 from scraping_to_api.spiders.quotes import parse_author, parse_quotes
 from scraping_to_api.store import upsert
@@ -89,6 +91,47 @@ def test_books_search_and_category(client: TestClient) -> None:
     assert wildcard["total"] == 0
 
 
+def test_price_bounds_are_inclusive(client: TestClient) -> None:
+    params = {"min_price": 51.77, "max_price": 51.77}
+    body = client.get("/v1/books", params=params).json()
+    assert "a897fe39b1053632" in [b["upc"] for b in body["items"]]
+    assert {b["price"] for b in body["items"]} == {51.77}
+
+
+@pytest.mark.parametrize(
+    ("path", "params", "index"),
+    [
+        ("/v1/books", {"category": "Poetry"}, "books_category_lower"),
+        ("/v1/books", {"min_price": 58}, "books_price"),
+        ("/v1/books", {"max_price": 11}, "books_price"),
+        ("/v1/quotes", {"tag": "love"}, "quotes_tags"),
+    ],
+)
+def test_filters_can_use_their_index(
+    client: TestClient,
+    seeded: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    params: dict[str, Any],
+    index: str,
+) -> None:
+    """PostgreSQL reads tables this small in full, so the plan is made with that switched off."""
+    captured: list[Any] = []
+
+    async def capture(conn: Any, select: Any, where: Any, *_: Any) -> tuple[list[Any], int]:
+        captured.append((sql.SQL(select), where))
+        return [], 0
+
+    monkeypatch.setattr(queries, "fetch_page", capture)
+    assert client.get(path, params=params).status_code == 200
+    ((select, where),) = captured
+    statement = sql.SQL("EXPLAIN SELECT * FROM ({}) page{}").format(select, where.sql())
+    with seeded.transaction():
+        seeded.execute("SET LOCAL enable_seqscan = off")
+        plan = "\n".join(row[0] for row in seeded.execute(statement, where.params))
+    assert f"on {index}" in plan or f"using {index}" in plan, plan
+
+
 def test_book_detail_and_404(client: TestClient) -> None:
     book = client.get("/v1/books/a897fe39b1053632").json()
     assert book["title"] == "A Light in the Attic"
@@ -159,8 +202,20 @@ def test_metrics(client: TestClient) -> None:
     assert 'scrape_last_run_low_yield{spider="books"} 0.0' in text
     assert 'scrape_last_run_success{spider="quotes"} 1.0' in text
     assert 'scrape_last_run_baseline_rows{spider="books"} NaN' in text
+    assert 'scrape_last_run_spider_errors{spider="books"} 0.0' in text
     assert 'scrape_table_rows{table="books"} 40.0' in text
     assert 'api_request_duration_seconds_count{method="GET",route="/v1/books",status="200"}' in text
+
+
+def test_accepted_run_ends_the_low_yield_metric(client: TestClient, seeded: Any) -> None:
+    metric = 'scrape_last_run_low_yield{spider="books"}'
+    run = start_run(seeded, "books")
+    finish_run(seeded, run, "books", RunCounters(pages=3, inserted=3), "finished", settings())
+    assert f"{metric} 1.0" in client.get("/metrics").text
+    assert accept_run(seeded, "books") == (run, 3)
+    assert f"{metric} 0.0" in client.get("/metrics").text
+    newest = client.get("/v1/runs").json()["items"][0]
+    assert (newest["low_yield"], newest["accepted"]) == (True, True)
 
 
 def test_health(client: TestClient) -> None:

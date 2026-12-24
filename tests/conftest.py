@@ -36,13 +36,23 @@ def html_response(path: Path, url: str, meta: dict[str, Any] | None = None) -> H
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args: Any, unavailable: str | None = None, **kwargs: Any) -> None:
+        self.unavailable = unavailable
+        super().__init__(*args, **kwargs)
+
+    def do_GET(self) -> None:
+        if self.path == self.unavailable:
+            self.send_error(503)
+        else:
+            super().do_GET()
+
     def log_message(self, format: str, *args: Any) -> None:
         pass
 
 
 class Site:
-    def __init__(self, root: Path) -> None:
-        handler = partial(QuietHandler, directory=str(root))
+    def __init__(self, root: Path, unavailable: str | None = None) -> None:
+        handler = partial(QuietHandler, directory=str(root), unavailable=unavailable)
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -54,11 +64,11 @@ class Site:
 
 
 @pytest.fixture
-def serve() -> Iterator[Callable[[Path], Site]]:
+def serve() -> Iterator[Callable[..., Site]]:
     sites: list[Site] = []
 
-    def start(root: Path) -> Site:
-        site = Site(root)
+    def start(root: Path, unavailable: str | None = None) -> Site:
+        site = Site(root, unavailable)
         sites.append(site)
         return site
 

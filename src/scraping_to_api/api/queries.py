@@ -97,7 +97,8 @@ TAGS = (
 )
 LATEST_RUNS = (
     "SELECT DISTINCT ON (spider) spider, status, finished_at, pages, rows_stored, items_invalid,"
-    " baseline_rows::float AS baseline_rows, low_yield,"
+    " spider_errors, baseline_rows::float AS baseline_rows,"
+    " low_yield AND NOT accepted AS low_yield,"
     " EXTRACT(EPOCH FROM finished_at)::float AS finished_ts,"
     " EXTRACT(EPOCH FROM finished_at - started_at)::float AS duration_seconds"
     " FROM crawl_runs WHERE status <> 'running' ORDER BY spider, id DESC"

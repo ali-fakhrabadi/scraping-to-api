@@ -95,6 +95,7 @@ class Run(Out):
     pages: int
     pages_per_minute: float | None
     http_errors: int
+    spider_errors: int
     items_scraped: int
     items_invalid: int
     duplicates: int
@@ -105,6 +106,7 @@ class Run(Out):
     baseline_rows: float | None
     low_yield: bool
     alert_sent: bool
+    accepted: bool
 
 
 class Health(Out):

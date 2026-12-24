@@ -1461,6 +1461,10 @@
             "type": "integer",
             "title": "Http Errors"
           },
+          "spider_errors": {
+            "type": "integer",
+            "title": "Spider Errors"
+          },
           "items_scraped": {
             "type": "integer",
             "title": "Items Scraped"
@@ -1507,6 +1511,10 @@
           "alert_sent": {
             "type": "boolean",
             "title": "Alert Sent"
+          },
+          "accepted": {
+            "type": "boolean",
+            "title": "Accepted"
           }
         },
         "type": "object",
@@ -1521,6 +1529,7 @@
           "pages",
           "pages_per_minute",
           "http_errors",
+          "spider_errors",
           "items_scraped",
           "items_invalid",
           "duplicates",
@@ -1530,7 +1539,8 @@
           "rows_stored",
           "baseline_rows",
           "low_yield",
-          "alert_sent"
+          "alert_sent",
+          "accepted"
         ],
         "title": "Run"
       },
