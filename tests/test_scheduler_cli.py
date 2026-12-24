@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,36 @@ def test_build_scheduler_registers_jobs(tmp_path: Path) -> None:
     assert crawl_job.max_instances == 1 and crawl_job.coalesce is True
     scheduler.heartbeat(tmp_path / "hb")
     assert int((tmp_path / "hb").read_text()) > 0
+
+
+def test_start_up_crawls_do_not_hold_up_the_heartbeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started, release, beat = threading.Event(), threading.Event(), threading.Event()
+    crawled: list[str] = []
+
+    def slow_crawl(spider: str, timeout: int) -> int:
+        crawled.append(spider)
+        started.set()
+        release.wait(20)
+        return 0
+
+    monkeypatch.setattr(scheduler, "run_crawl", slow_crawl)
+    monkeypatch.setattr(scheduler, "heartbeat", lambda _path: beat.set())
+    jobs = scheduler.parse_schedule("books=0 3 * * *")
+    sched = scheduler.build_scheduler(jobs, 60, tmp_path / "hb", ["books", "quotes"])
+    thread = threading.Thread(target=sched.start, daemon=True)
+    thread.start()
+    try:
+        assert started.wait(10)
+        sched.modify_job("heartbeat", next_run_time=datetime.now(UTC))
+        assert beat.wait(10), "no heartbeat while a start-up crawl was running"
+        assert crawled == ["books"]  # one after the other
+    finally:
+        release.set()
+        sched.shutdown(wait=True)
+        thread.join(10)
+    assert crawled == ["books", "quotes"]
 
 
 def test_run_crawl_reports_exit_code(monkeypatch: pytest.MonkeyPatch, caplog: Any) -> None:
@@ -106,3 +138,11 @@ def test_crawl_refuses_invalid_alert_settings(monkeypatch: pytest.MonkeyPatch, c
     monkeypatch.setenv("LOW_YIELD_RATIO", "half")
     assert cli.main(["crawl", "books"]) == 1
     assert "invalid alert settings" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["crawl", "films"], ["crawl"], ["nonsense"], []])
+def test_wrong_command_line_does_not_look_like_low_yield(argv: list[str], capsys: Any) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(argv)
+    assert stopped.value.code == 1  # 2 means "low yield"
+    assert "error:" in capsys.readouterr().err
