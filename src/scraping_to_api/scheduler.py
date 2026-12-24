@@ -87,8 +87,21 @@ def heartbeat(path: Path) -> None:
     path.write_text(str(int(time.time())), encoding="utf-8")
 
 
-def build_scheduler(jobs: list[Job], timeout: int, heartbeat_file: Path) -> BlockingScheduler:
+def run_crawls(spiders: list[str], timeout: int) -> None:
+    """The RUN_ON_START crawls, one after the other."""
+    for spider in spiders:
+        run_crawl(spider, timeout)
+
+
+def build_scheduler(
+    jobs: list[Job], timeout: int, heartbeat_file: Path, run_first: list[str] | None = None
+) -> BlockingScheduler:
     scheduler = BlockingScheduler(timezone="UTC")
+    if run_first:
+        # A job like the others, so the heartbeat and the schedule go on while it runs.
+        scheduler.add_job(
+            run_crawls, args=(run_first, timeout), id="run-on-start", misfire_grace_time=None
+        )
     for job in jobs:
         scheduler.add_job(
             run_crawl,
@@ -111,11 +124,9 @@ def main() -> None:  # pragma: no cover - long-running process; parts are unit-t
     timeout = env_int("CRAWL_TIMEOUT", 3 * 3600)
     heartbeat_file = Path(env("HEARTBEAT_FILE", "/tmp/scheduler-heartbeat") or "")  # noqa: S108
     heartbeat(heartbeat_file)
-    for spider in run_first:
-        run_crawl(spider, timeout)
     for job in jobs:
         log.info("scheduled %s at '%s' (UTC)", job.spider, job.cron)
     try:
-        build_scheduler(jobs, timeout, heartbeat_file).start()
+        build_scheduler(jobs, timeout, heartbeat_file, run_first).start()
     except (KeyboardInterrupt, SystemExit):
         sys.exit(0)
