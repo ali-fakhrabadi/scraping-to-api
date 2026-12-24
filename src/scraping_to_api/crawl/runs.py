@@ -2,6 +2,7 @@
 
 It also takes a PostgreSQL advisory lock per spider, so a scheduled run and a manual run of
 the same spider never overlap (the second one closes at once with reason ``already_running``).
+Runs left open by a killed process are closed as ``lost`` by the next crawl of that spider.
 """
 
 from __future__ import annotations
@@ -12,11 +13,13 @@ from typing import Any
 import psycopg
 from scrapy import Spider, signals
 from scrapy.crawler import Crawler
+from scrapy.exceptions import NotConfigured
 from scrapy.statscollectors import StatsCollector
 
 from scraping_to_api.config import AlertSettings
 from scraping_to_api.db import connect
-from scraping_to_api.runs import RunCounters, finish_run, raise_alert, start_run
+from scraping_to_api.runs import RunCounters, close_lost_runs, finish_run, raise_alert, start_run
+from scraping_to_api.spiders import SandboxSpider
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +41,10 @@ class RunRecorder:
 
     @classmethod
     def from_crawler(cls, crawler: Crawler) -> RunRecorder:
+        # `scrapy shell` opens a spider without calling crawl() and never closes it, so it would
+        # leave a run open for good. `scrapy fetch` crawls with Scrapy's own default spider.
+        if not crawler.crawling or not issubclass(crawler.spidercls, SandboxSpider):
+            raise NotConfigured("not a crawl of one of this project's spiders")
         return cls(crawler)
 
     def spider_opened(self, spider: Spider) -> None:
@@ -51,6 +58,9 @@ class RunRecorder:
             if self.crawler.engine is not None:
                 self.crawler.engine.close_spider(spider, "already_running")
             return
+        lost = close_lost_runs(self.conn, spider.name)
+        if lost:
+            log.warning("closed %s run(s) that never finished: %s", len(lost), lost)
         self.run_id = start_run(self.conn, spider.name)
         self.stats.set_value("run/id", self.run_id)
         log.info("crawl run %s started", self.run_id)

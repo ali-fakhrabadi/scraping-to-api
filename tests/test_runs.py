@@ -11,6 +11,7 @@ from scraping_to_api.config import AlertSettings
 from scraping_to_api.runs import (
     RunCounters,
     baseline,
+    close_lost_runs,
     finish_run,
     is_low_yield,
     raise_alert,
@@ -128,3 +129,20 @@ def test_webhook_failures_do_not_raise(caplog: pytest.LogCaptureFixture) -> None
     assert send_webhook("ftp://example.invalid/", {}) is False
     assert send_webhook("http://127.0.0.1:9/unreachable", {"a": 1}, timeout=2) is False
     assert "alert webhook failed" in caplog.text
+
+
+@pytest.mark.db
+def test_lost_runs_are_closed_as_failed(db: Any) -> None:
+    killed = start_run(db, "books")
+    other_spider = start_run(db, "quotes")
+    healthy = finish(db, "books", 1000).id
+    assert close_lost_runs(db, "books") == [killed]
+    assert close_lost_runs(db, "books") == []
+    rows = db.execute(
+        "SELECT id, status, finish_reason, finished_at IS NULL FROM crawl_runs ORDER BY id"
+    ).fetchall()
+    assert rows == [
+        (killed, "failed", "lost", True),
+        (other_spider, "running", None, True),
+        (healthy, "finished", "finished", False),
+    ]

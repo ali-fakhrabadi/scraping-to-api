@@ -130,3 +130,41 @@ def test_overlapping_crawls_of_one_spider_are_refused(db: Any, serve: Any) -> No
     assert result.returncode == 1
     assert "another books crawl is running" in result.stderr
     assert db.execute("SELECT count(*) FROM crawl_runs").fetchone()[0] == 0
+
+
+def test_next_crawl_closes_the_run_of_a_killed_one(db: Any, serve: Any) -> None:
+    site = serve(BOOKS_SITE)
+    killed = db.execute("INSERT INTO crawl_runs (spider) VALUES ('books') RETURNING id").fetchone()
+    result = crawl("books", f"{site.url}/catalogue/page-1.html")
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert "closed 1 run(s) that never finished" in result.stderr
+    row = db.execute("SELECT status, finish_reason FROM crawl_runs WHERE id = %s", killed)
+    assert row.fetchone() == ("failed", "lost")
+
+
+def test_crawl_fails_when_its_run_cannot_be_saved(db: Any, serve: Any) -> None:
+    """Scrapy only logs an error in the closing handler; the exit code must still tell."""
+    site = serve(BOOKS_SITE)
+    db.execute("ALTER TABLE crawl_runs ADD CONSTRAINT refuse CHECK (status <> 'finished')")
+    try:
+        result = crawl("books", f"{site.url}/catalogue/page-1.html")
+    finally:
+        db.execute("ALTER TABLE crawl_runs DROP CONSTRAINT refuse")
+    assert "Spider closed (finished)" in result.stderr
+    assert result.returncode == 1
+
+
+@pytest.mark.parametrize("options", [[], ["--spider", "books"]])
+def test_scrapy_shell_leaves_no_run(db: Any, serve: Any, options: list[str]) -> None:
+    url = f"{serve(BOOKS_SITE).url}/catalogue/page-1.html"
+    result = subprocess.run(
+        [sys.executable, "-m", "scrapy", "shell", *options, url, "-c", "response.status"],
+        cwd=SRC.parent,
+        env={**os.environ, "PYTHONPATH": str(SRC), "CRAWL_DELAY": "0"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert "200" in result.stdout, result.stderr[-3000:]
+    assert db.execute("SELECT count(*) FROM crawl_runs").fetchone()[0] == 0

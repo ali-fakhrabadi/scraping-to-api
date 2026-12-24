@@ -107,6 +107,21 @@ def start_run(conn: psycopg.Connection[Any], spider: str) -> int:
     return int(row[0])
 
 
+def close_lost_runs(conn: psycopg.Connection[Any], spider: str) -> list[int]:
+    """Mark runs left ``running`` by a killed process as failed. Returns their ids.
+
+    Call it only while holding the spider's advisory lock: then no other crawl of this spider
+    is alive, so every open run is a dead one. ``finished_at`` stays empty, because nobody saw
+    the run end.
+    """
+    rows = conn.execute(
+        "UPDATE crawl_runs SET status = 'failed', finish_reason = 'lost'"
+        " WHERE spider = %s AND status = 'running' RETURNING id",
+        (spider,),
+    ).fetchall()
+    return sorted(int(row[0]) for row in rows)
+
+
 def baseline(conn: psycopg.Connection[Any], spider: str, before_id: int, runs: int) -> float | None:
     """Median rows stored by the spider's last ``runs`` finished, healthy runs before this one."""
     row = conn.execute(

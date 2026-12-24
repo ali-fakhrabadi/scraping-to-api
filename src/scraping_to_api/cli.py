@@ -6,7 +6,7 @@
     python -m scraping_to_api openapi docs/openapi.json
 
 ``crawl`` exits 0 when the run finished, 2 when it finished but raised the low-yield alert,
-and 1 when it failed, so cron or CI can act on it.
+and 1 when it failed or its result could not be saved, so cron or CI can act on it.
 """
 
 from __future__ import annotations
@@ -31,6 +31,13 @@ def cmd_migrate(_: argparse.Namespace) -> int:
 
 
 def cmd_crawl(args: argparse.Namespace) -> int:
+    from scraping_to_api.config import AlertSettings
+
+    try:
+        AlertSettings.from_env()  # used when the crawl ends: a typo must not cost a whole crawl
+    except ValueError as exc:
+        print(f"invalid alert settings: {exc}", file=sys.stderr)
+        return 1
     os.environ.setdefault("SCRAPY_SETTINGS_MODULE", SETTINGS_MODULE)
     from scrapy.crawler import CrawlerProcess
     from scrapy.utils.project import get_project_settings
@@ -41,9 +48,11 @@ def cmd_crawl(args: argparse.Namespace) -> int:
     process.crawl(crawler, **kwargs)
     process.start()
     stats = crawler.stats.get_stats() if crawler.stats else {}
-    if stats.get("finish_reason") != "finished" or stats.get("run/id") is None:
+    # Scrapy only logs errors raised while a crawl closes. RunRecorder sets run/low_yield after
+    # the run is saved, so without it the run was not recorded and the crawl did not succeed.
+    if stats.get("finish_reason") != "finished" or "run/low_yield" not in stats:
         return 1
-    return 2 if stats.get("run/low_yield") else 0
+    return 2 if stats["run/low_yield"] else 0
 
 
 def cmd_schedule(_: argparse.Namespace) -> int:  # pragma: no cover - long-running
