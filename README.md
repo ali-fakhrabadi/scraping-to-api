@@ -62,11 +62,22 @@ slug rule turned `Madeleine L'Engle` into `Madeleine-L-Engle` while the site use
 | `quotes` | quote pages + each author page | quote text, author, tags; author birth date, place, bio |
 | `quotes_js` | `/js/` pages rendered in Chromium | the same quotes; stored once with both sources recorded |
 
-**Low-yield alert.** After each crawl the run's stored rows are compared with the median of the
-spider's last 5 healthy runs. Below 50 % (configurable), the run is flagged, the crawl exits
-with code 2, an error is logged, an optional JSON webhook is called, and the
-`scrape_last_run_low_yield` metric drives the `ScrapeLowYield` Prometheus alert. A layout
-change usually looks exactly like this: no errors, just almost no data.
+**Low-yield alert.** After each crawl the run's stored rows are compared with the spider's usual
+rows. Below 50 % (configurable), the run is flagged, the crawl exits with code 2, an error is
+logged, an optional JSON webhook is called, and the `scrape_last_run_low_yield` metric drives
+the `ScrapeLowYield` Prometheus alert. A layout change usually looks exactly like this: no
+errors, just almost no data.
+
+"Usual" is the median of 5 healthy runs in a row, and the highest such median within the last 30
+healthy runs counts, so a source that loses a little in every run is noticed too. The alert stays
+on until the rows come back. If the source really has become smaller, accept its new size:
+
+```sh
+docker compose exec scheduler python3 -m scraping_to_api accept books
+```
+
+Each run also counts pages that could not be fetched (`http_errors`) and pages whose parser raised
+an exception (`spider_errors`, with the `ScrapeSpiderErrors` alert).
 
 A crawl whose process is killed leaves its run open; the spider's next crawl closes it as
 `failed` with reason `lost`.
@@ -85,7 +96,8 @@ docker compose --profile monitoring up -d   # + Prometheus with the alert rules 
 ```
 
 Crawls run daily by default (`CRAWL_SCHEDULE`, cron syntax, UTC). `RUN_ON_START=books,quotes`
-starts them once when the scheduler starts; an unknown name stops the scheduler with an error.
+starts them once, one after the other, when the scheduler starts; an unknown name stops the
+scheduler with an error.
 
 ### Upgrading from 1.0
 
@@ -125,7 +137,7 @@ drifts from the code.
 |---|---|---|
 | `CRAWL_SCHEDULE` | `books=0 3 * * *; quotes=20 3 * * *; quotes_js=40 3 * * *` | cron per spider, UTC |
 | `CRAWL_DELAY` | `1.0` | minimum seconds between requests to one site |
-| `LOW_YIELD_RATIO` / `BASELINE_RUNS` | `0.5` / `5` | alert below 50 % of the median of the last 5 healthy runs |
+| `LOW_YIELD_RATIO` / `BASELINE_RUNS` / `TREND_RUNS` | `0.5` / `5` / `30` | alert below 50 % of the usual rows: the highest median of 5 healthy runs in a row within the last 30 |
 | `ALERT_WEBHOOK_URL` | empty | JSON POST for the low-yield alert (Slack relay, n8n, Alertmanager receiver...) |
 | `DB_*`, `DB_PASSWORD_FILE` | | connection; secrets are read from files |
 

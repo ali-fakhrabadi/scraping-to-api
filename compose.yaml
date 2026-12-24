@@ -32,6 +32,7 @@ x-crawler-env: &crawler-env
   CRAWL_LOG_LEVEL: ${CRAWL_LOG_LEVEL:-INFO}
   LOW_YIELD_RATIO: ${LOW_YIELD_RATIO:-0.5}
   BASELINE_RUNS: ${BASELINE_RUNS:-5}
+  TREND_RUNS: ${TREND_RUNS:-30}
   ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
 
 x-crawler: &crawler
@@ -160,7 +161,7 @@ services:
 
   prometheus:
     <<: *hardened
-    image: prom/prometheus:v3.15.1
+    image: prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
     profiles: [monitoring]
     restart: unless-stopped
     read_only: true
