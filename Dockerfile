@@ -2,7 +2,7 @@
 # Three targets:
 #   api      slim Python image with only the read API's dependencies
 #   crawler  Playwright base image (Chromium included) for spiders, scheduler and migrations
-#   dev      crawler + test and lint tools
+#   dev      the crawler's packages + test and lint tools
 # Base images are pinned by digest; Python packages come from hash-checked lock files.
 
 ARG PYTHON_IMAGE=python:3.12.15-slim-trixie@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704
@@ -28,25 +28,27 @@ HEALTHCHECK --interval=15s --timeout=5s --retries=5 \
 CMD ["uvicorn", "scraping_to_api.api.app:app", "--host", "0.0.0.0", "--port", "8000", \
      "--workers", "2", "--no-server-header", "--no-access-log"]
 
-FROM ${PLAYWRIGHT_IMAGE} AS crawler
+FROM ${PLAYWRIGHT_IMAGE} AS crawler-deps
 ARG PIP_INDEX_URL=https://pypi.org/simple
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app/src \
-    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app/src \n    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \n    && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --break-system-packages --require-hashes \
-      --index-url "$PIP_INDEX_URL" -r /tmp/requirements.txt && rm /tmp/requirements.txt
+RUN pip install --no-cache-dir --break-system-packages --require-hashes \n      --index-url "$PIP_INDEX_URL" -r /tmp/requirements.txt && rm /tmp/requirements.txt
+
+FROM crawler-deps AS crawler
+# The base image ships pip and virtualenv. Crawls need neither, and pip bundles old copies of
+# certifi, urllib3 and msgpack that nothing here can update.
+RUN pip uninstall --yes --break-system-packages virtualenv pip
 COPY scrapy.cfg /app/scrapy.cfg
 COPY src /app/src
 WORKDIR /app
 USER pwuser
 CMD ["python3", "-m", "scraping_to_api", "schedule"]
 
-FROM crawler AS dev
+FROM crawler-deps AS dev
 ARG PIP_INDEX_URL=https://pypi.org/simple
-USER root
 COPY requirements-dev.txt /tmp/requirements-dev.txt
-RUN pip install --no-cache-dir --break-system-packages --require-hashes \
-      --index-url "$PIP_INDEX_URL" -r /tmp/requirements-dev.txt && rm /tmp/requirements-dev.txt
+RUN pip install --no-cache-dir --break-system-packages --require-hashes \n      --index-url "$PIP_INDEX_URL" -r /tmp/requirements-dev.txt && rm /tmp/requirements-dev.txt
 ENV PYTHONPATH=/repo/src
 WORKDIR /repo
 USER pwuser
