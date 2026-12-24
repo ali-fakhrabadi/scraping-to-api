@@ -68,6 +68,9 @@ with code 2, an error is logged, an optional JSON webhook is called, and the
 `scrape_last_run_low_yield` metric drives the `ScrapeLowYield` Prometheus alert. A layout
 change usually looks exactly like this: no errors, just almost no data.
 
+A crawl whose process is killed leaves its run open; the spider's next crawl closes it as
+`failed` with reason `lost`.
+
 ![ScrapeLowYield firing in Prometheus during the source-change drill](docs/images/prometheus-low-yield-firing.png)
 
 ## Quick start
@@ -82,7 +85,21 @@ docker compose --profile monitoring up -d   # + Prometheus with the alert rules 
 ```
 
 Crawls run daily by default (`CRAWL_SCHEDULE`, cron syntax, UTC). `RUN_ON_START=books,quotes`
-starts them once when the scheduler starts.
+starts them once when the scheduler starts; an unknown name stops the scheduler with an error.
+
+### Upgrading from 1.0
+
+The crawls now connect as their own database role, `crawler`, which can write rows but cannot
+change, empty or drop tables. On a database created by an earlier version, create the role once
+before the new migration runs:
+
+```sh
+docker compose stop scheduler
+sh scripts/init-secrets.sh            # adds secrets/crawler_db_password, keeps the others
+docker compose up -d --wait postgres
+docker compose exec postgres bash /docker-entrypoint-initdb.d/20-create-crawler-role.sh
+docker compose up -d --build
+```
 
 ## API
 
@@ -126,7 +143,7 @@ docker compose -f loadtest/compose.yaml run --rm k6 run -e RATE=50 /scripts/api.
   HTTP copy of the sites, the JavaScript pages included (Chromium). One of them crawls a
   "redesigned" copy and expects the alert and the webhook.
 - **CI** (GitHub Actions): lint, format, strict mypy, the full suite with coverage against
-  PostgreSQL and Chromium, `promtool` tests of the alert rules, a Trivy scan of the API image,
+  PostgreSQL and Chromium, `promtool` tests of the alert rules, a Trivy scan of the API and crawler images,
   a Compose smoke test, `pip-audit`, gitleaks. CI never crawls the real sites.
 - Dependencies are hash-locked (`scripts/lock.sh`) and base images pinned by digest.
 
