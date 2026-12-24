@@ -93,3 +93,16 @@ def test_cli_openapi_export(tmp_path: Path) -> None:
 def test_cli_migrate_is_idempotent(migrated: None, capsys: Any) -> None:
     assert cli.main(["migrate"]) == 0
     assert "none pending" in capsys.readouterr().out
+
+
+def test_parse_run_on_start() -> None:
+    assert scheduler.parse_run_on_start(" books, quotes_js ,") == ["books", "quotes_js"]
+    assert scheduler.parse_run_on_start("") == []
+    with pytest.raises(ValueError, match="unknown spider 'film' in RUN_ON_START"):
+        scheduler.parse_run_on_start("books, film")
+
+
+def test_crawl_refuses_invalid_alert_settings(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    monkeypatch.setenv("LOW_YIELD_RATIO", "half")
+    assert cli.main(["crawl", "books"]) == 1
+    assert "invalid alert settings" in capsys.readouterr().err

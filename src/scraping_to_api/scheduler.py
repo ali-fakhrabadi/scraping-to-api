@@ -49,6 +49,17 @@ def parse_schedule(text: str) -> list[Job]:
     return jobs
 
 
+def parse_run_on_start(text: str) -> list[str]:
+    """'books, quotes' -> spiders to run once at start. Unknown spiders are an error."""
+    spiders = [part.strip() for part in text.split(",") if part.strip()]
+    for spider in spiders:
+        if spider not in SPIDERS:
+            raise ValueError(
+                f"unknown spider {spider!r} in RUN_ON_START; known: {', '.join(SPIDERS)}"
+            )
+    return spiders
+
+
 def run_crawl(spider: str, timeout: int) -> int:
     """Run one crawl in a child process and return its exit code (see EXIT_MEANING)."""
     started = time.monotonic()
@@ -96,12 +107,12 @@ def build_scheduler(jobs: list[Job], timeout: int, heartbeat_file: Path) -> Bloc
 
 def main() -> None:  # pragma: no cover - long-running process; parts are unit-tested
     jobs = parse_schedule(env("CRAWL_SCHEDULE", DEFAULT_SCHEDULE) or DEFAULT_SCHEDULE)
+    run_first = parse_run_on_start(env("RUN_ON_START", "") or "")
     timeout = env_int("CRAWL_TIMEOUT", 3 * 3600)
     heartbeat_file = Path(env("HEARTBEAT_FILE", "/tmp/scheduler-heartbeat") or "")  # noqa: S108
     heartbeat(heartbeat_file)
-    for spider in filter(None, (env("RUN_ON_START", "") or "").replace(" ", "").split(",")):
-        if spider in SPIDERS:
-            run_crawl(spider, timeout)
+    for spider in run_first:
+        run_crawl(spider, timeout)
     for job in jobs:
         log.info("scheduled %s at '%s' (UTC)", job.spider, job.cron)
     try:
