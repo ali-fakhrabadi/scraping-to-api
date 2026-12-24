@@ -134,9 +134,9 @@ def create_app(pool: AsyncConnectionPool[Conn] | None = None) -> FastAPI:
         if q_:
             where.add("title ILIKE %(q)s", q=q.like(q_))
         if min_price is not None:
-            where.add("price >= %(min_price)s", min_price=min_price)
+            where.add("price >= %(min_price)s::numeric", min_price=min_price)
         if max_price is not None:
-            where.add("price <= %(max_price)s", max_price=max_price)
+            where.add("price <= %(max_price)s::numeric", max_price=max_price)
         if min_rating is not None:
             where.add("rating >= %(min_rating)s", min_rating=min_rating)
         if in_stock is not None:
@@ -187,7 +187,7 @@ def create_app(pool: AsyncConnectionPool[Conn] | None = None) -> FastAPI:
         if author:
             where.add("author_slug = %(author)s", author=author)
         if tag:
-            where.add("%(tag)s = ANY(tags)", tag=tag.lower())
+            where.add("tags @> ARRAY[%(tag)s]::text[]", tag=tag.lower())
         if q_:
             where.add("text ILIKE %(q)s", q=q.like(q_))
         if source:
