@@ -27,7 +27,11 @@ from pydantic import (
 
 RATING_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 CURRENCY_SYMBOLS = {"£": "GBP", "$": "USD", "€": "EUR"}
-PRICE = re.compile(r"(?P<symbol>[£$€])\s*(?P<amount>\d+(?:\.\d{1,2})?)")
+# "51.77" or "1,234.50". Any other digit grouping ("1.234,50") does not match at all, so the
+# record is rejected instead of being stored with a wrong price.
+PRICE = re.compile(
+    r"(?P<symbol>[£$€])\s*(?P<amount>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?![\d.,]*\d)"
+)
 IN_STOCK = re.compile(r"in stock\s*\((\d+) available\)", re.IGNORECASE)
 OUT_OF_STOCK = re.compile(r"out of stock", re.IGNORECASE)
 WHITESPACE = re.compile(r"\s+")
@@ -47,13 +51,13 @@ def empty_to_none(value: Any) -> Any:
 
 
 def parse_price(value: Any) -> Any:
-    """'£51.77' -> Decimal('51.77'). Tolerates the 'Â£' mojibake some decoders produce."""
+    """'£1,051.77' -> Decimal('1051.77'). Tolerates the 'Â£' mojibake some decoders produce."""
     if isinstance(value, str):
         match = PRICE.search(value)
         if not match:
             raise ValueError(f"no price in {value!r}")
         try:
-            return Decimal(match["amount"])
+            return Decimal(match["amount"].replace(",", ""))
         except InvalidOperation as exc:  # pragma: no cover - the regex only admits digits
             raise ValueError(f"bad price {value!r}") from exc
     return value

@@ -6,7 +6,16 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from scraping_to_api.models import Author, Book, Quote, fingerprint, natural_key, slugify
+from scraping_to_api.models import (
+    Author,
+    Book,
+    Quote,
+    fingerprint,
+    natural_key,
+    parse_currency,
+    parse_price,
+    slugify,
+)
 
 BOOK = {
     "url": "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html",
@@ -43,11 +52,29 @@ def test_book_tolerates_mojibake_pound_sign() -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "price"),
+    [
+        ("£1,234.50", "1234.50"),
+        ("£1234.50", "1234.50"),
+        ("£1,250", "1250"),
+        ("£12,345,678.9", "12345678.9"),
+        ("£12.50, 3 left", "12.50"),
+    ],
+)
+def test_parse_price_reads_the_whole_amount(text: str, price: str) -> None:
+    assert parse_price(text) == Decimal(price)
+    assert parse_currency(text) == "GBP"
+
+
+@pytest.mark.parametrize(
     ("field", "value", "error"),
     [
         ("upc", "not-a-upc", "string_pattern_mismatch"),
         ("price", "free", "value_error"),
         ("price", "£0.00", "greater_than"),
+        ("price", "£1.234,50", "value_error"),  # other digit grouping: reject, never guess
+        ("price", "£1,23", "value_error"),
+        ("price", "£1,2345.00", "value_error"),
         ("rating", "star-rating Six", "value_error"),
         ("availability", "Available soon", "value_error"),
         ("title", None, "string_type"),
