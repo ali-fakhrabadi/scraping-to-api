@@ -39,9 +39,10 @@ RUN pip install --no-cache-dir --break-system-packages --require-hashes \
       --index-url "$PIP_INDEX_URL" -r /tmp/requirements.txt && rm /tmp/requirements.txt
 
 FROM crawler-deps AS crawler
-# The base image ships pip and virtualenv. Crawls need neither, and pip bundles old copies of
-# certifi, urllib3 and msgpack that nothing here can update.
-RUN pip uninstall --yes --break-system-packages virtualenv pip
+# The base image ships pip and virtualenv, and a cached pip wheel. Crawls need none of them, and
+# pip bundles old copies of certifi, urllib3 and msgpack that nothing here can update.
+RUN pip uninstall --yes --break-system-packages virtualenv pip \
+    && rm -rf /root/.cache/virtualenv
 COPY scrapy.cfg /app/scrapy.cfg
 COPY src /app/src
 WORKDIR /app
