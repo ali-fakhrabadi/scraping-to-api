@@ -3,17 +3,28 @@
 Crawl gauges are built from the database on every scrape, so they survive restarts of the
 API and the scheduler, and a spider that stops running simply keeps an ageing timestamp
 (the ``ScrapeStale`` alert watches that).
+
+The API runs several uvicorn workers. With ``PROMETHEUS_MULTIPROC_DIR`` set (the API image sets
+it), each worker keeps its latency histogram in files there and every scrape adds them up;
+otherwise a scrape would see only the worker that happened to answer it.
 """
 
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Iterable, Iterator
+from pathlib import Path
 from typing import Any
 
-from prometheus_client import CollectorRegistry, Histogram, generate_latest
+from prometheus_client import REGISTRY, CollectorRegistry, Histogram, generate_latest
+from prometheus_client import multiprocess as prometheus_multiprocess
 from prometheus_client.core import GaugeMetricFamily, Metric
 from prometheus_client.registry import Collector
+
+MULTIPROC_DIR = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
+if MULTIPROC_DIR:
+    Path(MULTIPROC_DIR).mkdir(parents=True, exist_ok=True)  # before the first metric opens a file
 
 REQUEST_LATENCY = Histogram(
     "api_request_duration_seconds",
@@ -55,9 +66,16 @@ class SnapshotCollector(Collector):
         yield rows
 
 
+def process_registry() -> CollectorRegistry:
+    """This process's metrics, or the sum over all API workers in multiprocess mode."""
+    if not MULTIPROC_DIR:
+        return REGISTRY
+    registry = CollectorRegistry()
+    prometheus_multiprocess.MultiProcessCollector(registry, path=MULTIPROC_DIR)  # type: ignore[no-untyped-call]
+    return registry
+
+
 def render(runs: Iterable[dict[str, Any]], tables: Iterable[dict[str, Any]]) -> bytes:
     snapshot = CollectorRegistry(auto_describe=False)
     snapshot.register(SnapshotCollector(runs, tables))
-    from prometheus_client import REGISTRY
-
-    return generate_latest(REGISTRY) + generate_latest(snapshot)
+    return generate_latest(process_registry()) + generate_latest(snapshot)

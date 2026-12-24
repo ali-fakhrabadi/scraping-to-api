@@ -10,7 +10,9 @@ ARG PLAYWRIGHT_IMAGE=mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:33
 
 FROM ${PYTHON_IMAGE} AS api
 ARG PIP_INDEX_URL=https://pypi.org/simple
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app/src
+# The metrics directory lets the uvicorn workers report one shared latency histogram.
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app/src \
+    PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus-metrics
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin api
